@@ -1,0 +1,89 @@
+rules_version = '2';
+
+// Tour Connect v2 security rules.
+// Roles live in /staff/{uid}: role is 'admin', 'manager' or 'courier'; active=false revokes access instantly.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function me() { return get(/databases/$(database)/documents/staff/$(request.auth.uid)).data; }
+    function isActive() { return signedIn() && exists(/databases/$(database)/documents/staff/$(request.auth.uid)) && me().active == true; }
+    function isManager() { return isActive() && me().role in ['admin', 'manager']; }
+    function isAdmin() { return isActive() && me().role == 'admin'; }
+    function coach(t, c) { return get(/databases/$(database)/documents/tours/$(t)/coaches/$(c)).data; }
+    function onCoach(t, c) { return isActive() && request.auth.uid in coach(t, c).staffIds; }
+    function tourLive(t) { return get(/databases/$(database)/documents/tours/$(t)).data.status == 'live'; }
+    function stampedByMe() { return request.resource.data.updatedBy == request.auth.uid && request.resource.data.updatedAt == request.time; }
+
+    // Staff accounts: managers manage couriers; only the admin can create or change managers.
+    match /staff/{uid} {
+      allow read: if isActive();
+      allow create, update: if isAdmin() || (isManager() && request.resource.data.role == 'courier');
+      allow delete: if isAdmin();
+    }
+
+    // Contacts directory and itinerary templates.
+    match /contacts/{id} { allow read: if isActive(); allow write: if isManager(); }
+    match /templates/{id} { allow read, write: if isManager(); }
+
+    match /tours/{t} {
+      allow read: if isManager() || (isActive() && resource.data.status == 'live');
+      allow write: if isManager();
+
+      match /coaches/{c} {
+        allow read: if isManager() || onCoach(t, c);
+        allow create, delete: if isManager();
+        // Any courier on the coach may change status, note and headcount; every change records who.
+        allow update: if isManager() || (onCoach(t, c) && tourLive(t) && stampedByMe()
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['status', 'statusNote', 'headcount', 'updatedBy', 'updatedAt']));
+
+        match /stops/{s} {
+          allow read: if isManager() || onCoach(t, c);
+          allow create, delete: if isManager();
+          allow update: if isManager() || (onCoach(t, c) && tourLive(t) && stampedByMe()
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['done', 'doneNote', 'updatedBy', 'updatedAt']));
+        }
+
+        // Live location points, only from a phone assigned to this coach.
+        match /locations/{id} {
+          allow read: if isManager() || onCoach(t, c);
+          allow create: if onCoach(t, c) && tourLive(t) && request.resource.data.by == request.auth.uid;
+          allow update, delete: if false;
+        }
+      }
+
+      // Audit trail used for reports. Append-only.
+      match /events/{e} {
+        allow read: if isManager();
+        allow create: if isActive() && request.resource.data.by == request.auth.uid;
+        allow update, delete: if false;
+      }
+
+      // Chats: 'coach' (couriers on a coach + managers), 'direct' (between couriers), 'broadcast' (managers to all).
+      match /chats/{chat} {
+        function chatDoc() { return get(/databases/$(database)/documents/tours/$(t)/chats/$(chat)).data; }
+        function member() { return isActive() && request.auth.uid in chatDoc().members; }
+        function managerCanRead() {
+          return isManager() && (chatDoc().type != 'direct'
+            || get(/databases/$(database)/documents/tours/$(t)).data.status == 'archived');
+        }
+        allow read: if member() || managerCanRead() || (isActive() && resource.data.type == 'broadcast');
+        allow create: if isManager() || (isActive() && request.resource.data.type == 'direct'
+          && request.auth.uid in request.resource.data.members);
+        allow update: if isManager();
+
+        match /messages/{m} {
+          allow read: if member() || managerCanRead() || (isActive() && chatDoc().type == 'broadcast');
+          allow create: if (member() || isManager()) && tourLive(t)
+            && request.resource.data.senderId == request.auth.uid
+            && request.resource.data.sentAt == request.time;
+          // Only the acknowledgement list can change after sending.
+          allow update: if isActive() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy']);
+          allow delete: if false;
+        }
+      }
+    }
+  }
+}
