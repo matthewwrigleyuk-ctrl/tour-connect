@@ -107,6 +107,13 @@ export const setHeadcount = (me, t, c, headcount) => courierWrite(me, t, c, coac
 export const setCoachStatus = (me, t, c, status, statusNote) => courierWrite(me, t, c, coachRef(t, c),
   { status, statusNote }, 'status', `Status: ${status}${statusNote ? ` (${statusNote})` : ''}`);
 
+// ---------- Location ----------
+// Only the latest position is kept, on the coach itself: one small write every 30 seconds.
+export const shareLocation = (me, t, c, pos) => updateDoc(coachRef(t, c), {
+  lastLocation: { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: Math.round(pos.coords.accuracy), by: me.uid, byName: me.name, at: serverTimestamp() },
+  ...stamp(me)
+});
+
 // ---------- Messages ----------
 export function sendMessage(me, t, chat, text) {
   return addDoc(messagesCol(t, chat), { senderId: me.uid, senderName: me.name, text, sentAt: serverTimestamp(), readBy: [me.uid] });

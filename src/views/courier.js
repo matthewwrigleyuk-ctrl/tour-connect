@@ -3,6 +3,7 @@ import { db } from '../firebase.js';
 import { esc, $, $$, toast, hhmm, ago, byTime, subscriptions } from '../ui.js';
 import * as data from '../data.js';
 import { openThread, watchUnread } from './chat.js';
+import * as loc from '../location.js';
 
 const QUICK = ['Arrived', 'Running 10 min late', 'All on board', 'Need a call please'];
 
@@ -29,14 +30,18 @@ export function showCourier(appEl, staff) {
     root.innerHTML = `<div class="card"><h2>Hello ${esc(first())}</h2><p>You haven't been put on a coach yet. Champion Brass will assign you before the tour.</p></div>`;
     return;
   }
-  root.innerHTML = `<div id="banner"></div><section id="cpane"></section>
+  root.innerHTML = `<div id="sharing" hidden>📍 Sharing coach location · keep this app open</div><div id="banner"></div><section id="cpane"></section>
     <nav class="bottom">${TABS.map(([id, label, icon]) => `<button data-tab="${id}"><span>${icon}</span>${label}</button>`).join('')}</nav>`;
   $$('.bottom button', root).forEach((b) => (b.onclick = () => { tab = b.dataset.tab; openChat = null; draw(); }));
   subs.add(onSnapshot(data.tourRef(a.tourId), (d) => {
     const wasLive = live();
     state.tour = d.data();
     state.error = '';
-    if (live() && !wasLive) watchChats();
+    if (live() && !wasLive) {
+      watchChats();
+      if (loc.wantsSharing()) loc.startSharing(me).catch(() => {});
+    }
+    if (!live() && loc.isSharing()) loc.stopSharing();
     draw();
   },
     () => { state.error = 'Your tour has not started yet. It will appear here when Champion Brass starts it.'; draw(); }));
@@ -51,7 +56,13 @@ export function showCourier(appEl, staff) {
   }));
 }
 
-export const stopCourier = () => { subs.clear(); chatSubs.clear(); stopThread?.(); stopThread = null; };
+export const stopCourier = () => { subs.clear(); chatSubs.clear(); stopThread?.(); stopThread = null; loc.stopSharing(); };
+
+loc.onSharingChange((on) => {
+  const el = $('#sharing');
+  if (el) el.hidden = !on;
+  if (tab === 'coach') draw();
+});
 
 // Coach chat, broadcasts and private chats with other couriers on this tour.
 function watchChats() {
@@ -167,9 +178,33 @@ function drawDay(pane) {
 }
 
 function drawCoach(pane) {
-  pane.innerHTML = `${header()}<div id="status-part"></div><div id="count-part"></div>`;
+  pane.innerHTML = `${header()}<div id="status-part"></div><div id="count-part"></div><div id="loc-part"></div>`;
   drawStatus($('#status-part', pane), false);
   drawCount($('#count-part', pane), false);
+  drawLocation($('#loc-part', pane));
+}
+
+function drawLocation(pane) {
+  const l = state.coach.lastLocation;
+  const recent = l?.at?.toMillis && Date.now() - l.at.toMillis() < 120_000;
+  const other = recent && l.by !== me.uid && !loc.isSharing();
+  pane.innerHTML = `<div class="card">
+    <p class="label">Coach location</p>
+    ${loc.isSharing()
+      ? `<p>📍 Your phone is sharing the coach's location. Keep Tour Connect open on screen.</p>
+         <button class="btn secondary" id="loc-off">Stop sharing</button>`
+      : `${other ? `<p>${esc(l.byName)} is already sharing this coach's location (${ago(l.at)}).</p>` : '<p>Let the office see where the coach is on the map.</p>'}
+         <button class="btn" id="loc-on" ${live() ? '' : 'disabled'}>${other ? 'Share from my phone instead' : 'Share location'}</button>`}
+  </div>`;
+  $('#loc-off', pane)?.addEventListener('click', () => loc.stopSharing());
+  $('#loc-on', pane)?.addEventListener('click', (e) => {
+    e.target.disabled = true;
+    e.target.textContent = 'Asking your phone…';
+    loc.startSharing(me).catch((err) => {
+      toast(err?.code === 1 ? 'Location is blocked. Allow it for this app in your phone settings.' : 'Could not get your location.');
+      draw();
+    });
+  });
 }
 
 function drawMessages(pane) {

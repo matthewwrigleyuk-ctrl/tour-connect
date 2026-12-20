@@ -4,8 +4,10 @@ import { auth, db } from '../firebase.js';
 import { esc, $, $$, toast, ago, byTime, subscriptions } from '../ui.js';
 import * as data from '../data.js';
 import { openThread, watchUnread } from './chat.js';
+import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 
-const TABS = [['board', 'Live board'], ['messages', 'Messages'], ['tours', 'Tours'], ['staff', 'Staff'], ['contacts', 'Contacts']];
+const TABS = [['board', 'Live board'], ['map', 'Map'], ['messages', 'Messages'], ['tours', 'Tours'], ['staff', 'Staff'], ['contacts', 'Contacts']];
 const subs = subscriptions();
 let root, me, staffList = [];
 
@@ -33,7 +35,7 @@ function go(tab, arg) {
   current = tab;
   paneSubs.clear();
   $$('.tabs [data-tab]', root).forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
-  ({ board: renderBoard, messages: renderMessages, thread: renderThread, tours: renderTours, tour: renderTour, history: renderHistory, staff: renderStaff, contacts: renderContacts })[tab](arg);
+  ({ board: renderBoard, map: renderMap, messages: renderMessages, thread: renderThread, tours: renderTours, tour: renderTour, history: renderHistory, staff: renderStaff, contacts: renderContacts })[tab](arg);
 }
 const pane = () => $('#pane', root);
 const nameOf = (uid) => staffList.find((s) => s.id === uid)?.name || '—';
@@ -82,6 +84,42 @@ function watchBoard(t, group) {
       coaches.set(ch.doc.id, { id: ch.doc.id, ...ch.doc.data() });
     });
     draw();
+  }));
+}
+
+// ---------- Map ----------
+// One pin per coach that has shared its location. Pins fade if not updated for 5 minutes.
+function renderMap() {
+  pane().innerHTML = `<div id="map"></div><p class="muted">Locations come from couriers' phones while Tour Connect is open on them.
+    A faded pin has not updated for over 5 minutes.</p>`;
+  const map = L.map('map').setView([53.545, -2.0], 12); // Saddleworth
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+  }).addTo(map);
+  paneSubs.add(() => map.remove());
+  const markers = new Map();
+  let fitted = false;
+  const groups = subscriptions();
+  paneSubs.add(() => groups.clear());
+  paneSubs.add(onSnapshot(query(collection(db, 'tours'), where('status', '==', 'live')), (snap) => {
+    groups.clear();
+    snap.docs.forEach((t) => groups.add(onSnapshot(data.coachesCol(t.id), (cs) => {
+      cs.docs.forEach((d) => {
+        const c = d.data();
+        const l = c.lastLocation;
+        if (!l?.lat) return;
+        const stale = !l.at?.toMillis || Date.now() - l.at.toMillis() > 300_000;
+        const icon = L.divIcon({ className: '', html: `<div class="coach-pin ${esc(c.status).replace(' ', '-')} ${stale ? 'stale' : ''}">🚌 ${esc(c.name)}</div>`, iconAnchor: [20, 12] });
+        const popup = `<b>${esc(c.name)}</b> · ${esc(c.status)}<br>${c.statusNote ? `${esc(c.statusNote)}<br>` : ''}Seen ${ago(l.at)} via ${esc(l.byName)}<br>Headcount ${c.headcount ?? 0}`;
+        const key = `${t.id}/${d.id}`;
+        if (markers.has(key)) markers.get(key).setLatLng([l.lat, l.lng]).setIcon(icon).setPopupContent(popup);
+        else markers.set(key, L.marker([l.lat, l.lng], { icon }).addTo(map).bindPopup(popup));
+      });
+      if (!fitted && markers.size) {
+        fitted = true;
+        map.fitBounds(L.featureGroup([...markers.values()]).getBounds().pad(0.3), { maxZoom: 14 });
+      }
+    })));
   }));
 }
 

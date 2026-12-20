@@ -36,7 +36,7 @@ service cloud.firestore {
         // Any courier on the coach may change status, note and headcount; every change records who.
         allow update: if isManager() || (onCoach(t, c) && tourLive(t) && stampedByMe()
           && request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(['status', 'statusNote', 'headcount', 'updatedBy', 'updatedAt']));
+               .hasOnly(['status', 'statusNote', 'headcount', 'lastLocation', 'updatedBy', 'updatedAt']));
 
         match /stops/{s} {
           allow read: if isManager() || onCoach(t, c);

@@ -143,3 +143,9 @@ test('no messages once the tour is archived', async () => {
   await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), 'tours', T), { status: 'archived' }));
   await assertFails(addDoc(msgs(as('ann'), 'coach-c1'), msg('ann')));
 });
+
+test('couriers can share their own coach location, not another coach', async () => {
+  const where_ = { lat: 53.5, lng: -2.0, accuracy: 10, by: 'ann', byName: 'Ann', at: serverTimestamp() };
+  await assertSucceeds(updateDoc(doc(as('ann'), 'tours', T, 'coaches', 'c1'), { lastLocation: where_, updatedBy: 'ann', updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(doc(as('ann'), 'tours', T, 'coaches', 'c2'), { lastLocation: where_, updatedBy: 'ann', updatedAt: serverTimestamp() }));
+});

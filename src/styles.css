@@ -127,3 +127,11 @@ main:has(.bottom) .thread { min-height: 0; }
 .broadcast { background: var(--ink); color: #fff; border-radius: var(--radius); padding: .75rem 1rem; margin-bottom: 1rem; border: 3px solid var(--yellow); }
 .broadcast p { font-size: 1.15rem; font-weight: 700; margin: .25rem 0 .5rem; }
 .broadcast small { color: var(--yellow); }
+
+/* ---------- Location ---------- */
+#sharing { background: var(--ok); color: #fff; font-weight: 700; text-align: center; padding: .5rem; border-radius: 10px; margin-bottom: .75rem; }
+#map { height: 70vh; border: 2px solid var(--ink); border-radius: var(--radius); }
+.coach-pin { background: var(--yellow); border: 3px solid var(--ink); border-radius: 12px; font-weight: 900; font-size: 13px; padding: 2px 6px; white-space: nowrap; box-shadow: 0 2px 4px rgba(0,0,0,.3); }
+.coach-pin.Delayed { background: #FDE68A; border-color: var(--warn); }
+.coach-pin.Problem { background: #FECACA; border-color: var(--bad); }
+.coach-pin.stale { opacity: .55; }
