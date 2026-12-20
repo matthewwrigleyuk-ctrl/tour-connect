@@ -27,3 +27,7 @@ Spec: https://claude.ai/artifact/AMCSDUTEBgL3FJAvMKvysZ
 1. In the Firebase console, turn on Authentication (Email/Password) and create Firestore in `europe-west2`.
 2. Paste the web app config into `src/firebase.js`.
 3. Create the admin user in Authentication. Then, in Firestore, add `staff/{that uid}` = `{ name, role: "admin", active: true }`.
+
+## Testing
+- `npm run test:rules` runs the security-rule tests on the Firestore emulator. It needs Java 25 or newer.
+- `npm run emulators` together with `npm run dev:emulators` runs the whole app against local emulators, so nothing touches the live project.

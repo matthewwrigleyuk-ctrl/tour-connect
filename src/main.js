@@ -2,6 +2,9 @@ import { onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebas
 import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from './firebase.js';
 import { hasPin, setPin, checkPin, failCount, clearLock } from './lock.js';
+import { esc } from './ui.js';
+import { showManager } from './views/manager.js';
+import { showCourier, stopCourier } from './views/courier.js';
 
 const app = document.getElementById('app');
 const MAX_PIN_FAILS = 5;
@@ -9,7 +12,6 @@ let unlocked = false;
 let stopStaffWatch = null;
 
 const h = (html) => { app.innerHTML = html; };
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 function showLogin(message = '') {
   h(`
@@ -84,29 +86,26 @@ function requirePin(staff, next) {
   });
 }
 
-function showManager(staff) {
-  h(`
-    <div class="card">
-      <h2>Coordinator desk</h2>
-      <p>Signed in as ${esc(staff.name)} (${esc(staff.role)}).</p>
-      <p class="muted">Live board, map, tour builder, staff, messages and reports arrive in step 3.</p>
-      <button class="btn secondary" id="out">Sign out</button>
-    </div>`);
-  document.getElementById('out').onclick = () => signOut(auth);
+// Courier invite links look like /#join?e=<email>&k=<key>. They sign the phone in once.
+async function handleInvite() {
+  if (!location.hash.startsWith('#join?')) return;
+  const p = new URLSearchParams(location.hash.slice(6));
+  history.replaceState(null, '', location.pathname);
+  if (!p.get('e') || !p.get('k')) return;
+  clearLock();
+  try {
+    await signInWithEmailAndPassword(auth, p.get('e'), p.get('k'));
+  } catch {
+    showLogin('This invite link has not worked. Ask Champion Brass for a new one.');
+  }
 }
 
-function showCourier(staff) {
-  h(`
-    <div class="card">
-      <h2>Next stop</h2>
-      <p>Hello ${esc(staff.name)}.</p>
-      <p class="muted">Your coach's itinerary, Done button, headcount, status and messages arrive in step 3.</p>
-    </div>`);
-}
-
+let shownKey = '';
 onAuthStateChanged(auth, (user) => {
   stopStaffWatch?.();
+  stopCourier();
   unlocked = false;
+  shownKey = '';
   if (!user) return showLogin();
   h('<p class="muted">Loading…</p>');
   // Watch the staff record so a revoke signs the person out straight away.
@@ -117,7 +116,14 @@ onAuthStateChanged(auth, (user) => {
       await signOut(auth);
       return showLogin('This account is not active. Contact Champion Brass.');
     }
-    if (staff.role === 'courier') requirePin(staff, () => showCourier(staff));
-    else showManager(staff);
+    staff.uid = user.uid;
+    // Only rebuild the screen when something that changes it has changed.
+    const key = JSON.stringify([staff.role, staff.name, staff.assignment]);
+    if (key === shownKey) return;
+    shownKey = key;
+    if (staff.role === 'courier') requirePin(staff, () => showCourier(app, staff));
+    else showManager(app, staff);
   }, () => showLogin('Could not load your account. Check your connection.'));
 });
+
+handleInvite();
