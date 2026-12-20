@@ -135,3 +135,5 @@ main:has(.bottom) .thread { min-height: 0; }
 .coach-pin.Delayed { background: #FDE68A; border-color: var(--warn); }
 .coach-pin.Problem { background: #FECACA; border-color: var(--bad); }
 .coach-pin.stale { opacity: .55; }
+.report-btns { margin-top: .5rem; }
+#tour-search { margin-bottom: 1rem; }

@@ -213,20 +213,25 @@ function renderTours() {
       <label for="td">Start date</label><input id="td" type="date" required />
       <button class="btn" type="submit">Create tour</button>
     </form>
+    <input id="tour-search" type="search" placeholder="Search tours" aria-label="Search tours" />
     <div id="tour-list"></div>`;
   $('#new-tour').onsubmit = async (e) => {
     e.preventDefault();
     const id = await data.createTour($('#tn').value.trim(), $('#td').value);
     go('tour', id);
   };
-  paneSubs.add(onSnapshot(query(collection(db, 'tours'), orderBy('startDate', 'desc')), (snap) => {
-    $('#tour-list').innerHTML = snap.docs.map((d) => {
+  let tours = [];
+  const drawList = () => {
+    const q = ($('#tour-search')?.value || '').toLowerCase();
+    $('#tour-list').innerHTML = tours.filter((d) => `${d.data().name} ${d.data().startDate} ${d.data().status}`.toLowerCase().includes(q)).map((d) => {
       const t = d.data();
       return `<button class="card row-link" data-id="${d.id}"><strong>${esc(t.name)}</strong>
         <span class="pill">${esc(t.status)}</span><span class="muted">${esc(t.startDate)}</span></button>`;
-    }).join('') || '<p class="muted">No tours yet.</p>';
+    }).join('') || '<p class="muted">No tours found.</p>';
     $$('#tour-list [data-id]').forEach((b) => (b.onclick = () => go('tour', b.dataset.id)));
-  }));
+  };
+  $('#tour-search').oninput = drawList;
+  paneSubs.add(onSnapshot(query(collection(db, 'tours'), orderBy('startDate', 'desc')), (snap) => { tours = snap.docs; drawList(); }));
 }
 
 // ---------- One tour: coaches, staff slots, itinerary ----------
@@ -246,6 +251,8 @@ function renderTour(t) {
         ${tour.status === 'planned' ? '<button class="btn" id="start">Start tour (goes live to couriers)</button>' : ''}
         ${tour.status === 'live' ? '<button class="btn secondary" id="end">End tour and archive</button>' : ''}
         ${tour.status === 'archived' ? '<button class="btn secondary" id="history">Message history</button>' : ''}
+        ${tour.status !== 'planned' ? `<div class="report-btns"><button class="btn small" id="pdf">Download PDF report</button>
+          <button class="btn small secondary" id="csv">Download spreadsheet (CSV)</button></div>` : ''}
       </div>
       <div class="card">
         <h3>Coaches</h3>
@@ -276,8 +283,21 @@ function renderTour(t) {
       </div>`;
     $('#back').onclick = () => go('tours');
     $('#history')?.addEventListener('click', () => go('history', t));
+    const report = (kind) => async (e) => {
+      e.target.disabled = true;
+      const old = e.target.textContent;
+      e.target.textContent = 'Preparing…';
+      try {
+        const r = await import('../report.js');
+        await (kind === 'pdf' ? r.downloadPdf : r.downloadCsv)(t, staffList);
+      } catch (err) { fail(err); }
+      e.target.disabled = false;
+      e.target.textContent = old;
+    };
+    $('#pdf')?.addEventListener('click', report('pdf'));
+    $('#csv')?.addEventListener('click', report('csv'));
     $('#start')?.addEventListener('click', async () => { await data.setTourStatus(t, 'live'); toast('Tour is live. Couriers can now see it.'); });
-    $('#end')?.addEventListener('click', () => confirmInline($('#end'), 'Tap again to end and archive', async () => { await data.setTourStatus(t, 'archived'); toast('Tour archived.'); }));
+    $('#end')?.addEventListener('click', () => confirmInline($('#end'), 'Tap again to end and archive', async () => { await data.archiveTour(t); toast('Tour archived. Couriers have been taken off it.'); }));
     $$('.coach-edit').forEach((row) => {
       const c = coaches.find((x) => x.id === row.dataset.id);
       const fresh = () => coaches.find((x) => x.id === c.id) || c;

@@ -1,6 +1,6 @@
 import {
   collection, doc, addDoc, setDoc, updateDoc, deleteDoc, getDoc, getDocs, writeBatch,
-  serverTimestamp, arrayUnion, arrayRemove
+  serverTimestamp, arrayUnion, arrayRemove, query, where
 } from 'firebase/firestore';
 import { initializeApp } from 'firebase/app';
 import { getAuth, createUserWithEmailAndPassword, signOut, connectAuthEmulator } from 'firebase/auth';
@@ -35,6 +35,14 @@ export async function createTour(name, startDate) {
 }
 
 export const setTourStatus = (t, status) => updateDoc(tourRef(t), { status, [`${status}At`]: serverTimestamp() });
+// Ends a tour: it becomes read-only history and every courier on it is taken off.
+export async function archiveTour(t) {
+  const batch = writeBatch(db);
+  batch.update(tourRef(t), { status: 'archived', archivedAt: serverTimestamp() });
+  (await getDocs(query(collection(db, 'staff'), where('assignment.tourId', '==', t)))).forEach((d) => batch.update(d.ref, { assignment: null }));
+  await batch.commit();
+}
+
 export const saveItinerary = (t, itinerary) => updateDoc(tourRef(t), { itinerary });
 
 // Copies the tour itinerary to every coach. Stops keep their ids, so ticks already made are kept.
