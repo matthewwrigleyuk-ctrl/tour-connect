@@ -1,5 +1,5 @@
 import {
-  collection, doc, addDoc, setDoc, updateDoc, deleteDoc, getDocs, writeBatch,
+  collection, doc, addDoc, setDoc, updateDoc, deleteDoc, getDoc, getDocs, writeBatch,
   serverTimestamp, arrayUnion, arrayRemove
 } from 'firebase/firestore';
 import { initializeApp } from 'firebase/app';
@@ -15,6 +15,11 @@ export const coachRef = (t, c) => doc(db, 'tours', t, 'coaches', c);
 export const stopsCol = (t, c) => collection(db, 'tours', t, 'coaches', c, 'stops');
 export const stopRef = (t, c, s) => doc(db, 'tours', t, 'coaches', c, 'stops', s);
 export const eventsCol = (t) => collection(db, 'tours', t, 'events');
+export const chatRef = (t, chat) => doc(db, 'tours', t, 'chats', chat);
+export const messagesCol = (t, chat) => collection(db, 'tours', t, 'chats', chat, 'messages');
+export const coachChatId = (c) => `coach-${c}`;
+export const directChatId = (a, b) => `dm-${[a, b].sort().join('-')}`;
+export const BROADCAST = 'broadcast';
 
 const stamp = (me) => ({ updatedBy: me.uid, updatedAt: serverTimestamp() });
 
@@ -25,6 +30,7 @@ export function logEvent(me, tourId, coachId, type, text) {
 // ---------- Tours ----------
 export async function createTour(name, startDate) {
   const ref = await addDoc(collection(db, 'tours'), { name, startDate, status: 'planned', itinerary: [], createdAt: serverTimestamp() });
+  await setDoc(chatRef(ref.id, BROADCAST), { type: 'broadcast', members: [] });
   return ref.id;
 }
 
@@ -46,10 +52,17 @@ export async function publishItinerary(t, itinerary, coachIds) {
 }
 
 // ---------- Coaches ----------
-export const addCoach = (t, name) => addDoc(coachesCol(t), {
-  name, leadId: null, altLeadId: null, assistantId: null, staffIds: [],
-  status: 'On time', statusNote: '', headcount: 0, manifest: '', updatedAt: serverTimestamp()
-});
+export async function addCoach(t, name) {
+  // Coach and its chat are created together, so a courier assigned straight away is never lost.
+  const ref = doc(coachesCol(t));
+  const batch = writeBatch(db);
+  batch.set(ref, {
+    name, leadId: null, altLeadId: null, assistantId: null, staffIds: [],
+    status: 'On time', statusNote: '', headcount: 0, manifest: '', updatedAt: serverTimestamp()
+  });
+  batch.set(chatRef(t, coachChatId(ref.id)), { type: 'coach', coachId: ref.id, name, members: [] });
+  await batch.commit();
+}
 
 export async function deleteCoach(t, coach) {
   const batch = writeBatch(db);
@@ -66,6 +79,7 @@ export async function assignCourier(t, coach, field, uid) {
   const slots = { leadId: coach.leadId, altLeadId: coach.altLeadId, assistantId: coach.assistantId, [field]: uid || null };
   const staffIds = [...new Set(Object.values(slots).filter(Boolean))];
   batch.update(coachRef(t, coach.id), { [field]: uid || null, staffIds });
+  batch.set(chatRef(t, coachChatId(coach.id)), { type: 'coach', coachId: coach.id, name: coach.name, members: staffIds }, { merge: true });
   if (previous && !staffIds.includes(previous)) batch.update(doc(db, 'staff', previous), { assignment: null });
   if (uid) batch.update(doc(db, 'staff', uid), { assignment: { tourId: t, coachId: coach.id } });
   await batch.commit();
@@ -92,6 +106,27 @@ export const setHeadcount = (me, t, c, headcount) => courierWrite(me, t, c, coac
 
 export const setCoachStatus = (me, t, c, status, statusNote) => courierWrite(me, t, c, coachRef(t, c),
   { status, statusNote }, 'status', `Status: ${status}${statusNote ? ` (${statusNote})` : ''}`);
+
+// ---------- Messages ----------
+export function sendMessage(me, t, chat, text) {
+  return addDoc(messagesCol(t, chat), { senderId: me.uid, senderName: me.name, text, sentAt: serverTimestamp(), readBy: [me.uid] });
+}
+
+export const acknowledge = (me, t, chat, messageId) =>
+  updateDoc(doc(db, 'tours', t, 'chats', chat, 'messages', messageId), { readBy: arrayUnion(me.uid) });
+
+// Opens (creating if needed) the private chat between two couriers.
+export async function openDirectChat(me, t, otherUid) {
+  const id = directChatId(me.uid, otherUid);
+  const snap = await getDoc(chatRef(t, id));
+  if (!snap.exists()) await setDoc(chatRef(t, id), { type: 'direct', members: [me.uid, otherUid].sort() });
+  return id;
+}
+
+// Unread counts are kept on the phone: the last time this person opened each chat.
+const seenKey = (t, chat) => `tc.seen.${t}.${chat}`;
+export const markSeen = (t, chat) => localStorage.setItem(seenKey(t, chat), String(Date.now()));
+export const lastSeen = (t, chat) => Number(localStorage.getItem(seenKey(t, chat)) || 0);
 
 // ---------- Staff ----------
 // Creates a courier's sign-in without signing the manager out, using a second Firebase app instance.

@@ -102,3 +102,28 @@ main:has(.bottom) { padding-bottom: 110px; }
 .call { display: flex; justify-content: space-between; align-items: center; padding: .9rem 0; border-bottom: 1px solid #eee; color: inherit; text-decoration: none; min-height: 64px; }
 .call small { display: block; opacity: .7; }
 .call .dial { background: var(--ok); color: #fff; font-weight: 800; padding: .7rem 1rem; border-radius: 12px; }
+
+/* ---------- Messaging ---------- */
+.badge { display: inline-block; min-width: 1.4rem; padding: 0 .35rem; border-radius: 99px; background: var(--bad); color: #fff; font-size: .8rem; font-weight: 800; text-align: center; }
+.bottom button { position: relative; }
+.bottom .badge { position: absolute; top: 6px; right: 18%; }
+.chat-list button { display: flex; width: 100%; justify-content: space-between; align-items: center; gap: .5rem; text-align: left; background: none; border: 0; border-bottom: 1px solid #eee; padding: .9rem .25rem; min-height: 64px; font-size: 1.05rem; cursor: pointer; color: inherit; }
+.chat-list button:last-child { border-bottom: 0; }
+.chat-list small { display: block; opacity: .7; font-size: .85rem; }
+.thread { display: flex; flex-direction: column; min-height: 60vh; }
+.thread-head { display: flex; align-items: center; gap: 1rem; margin-bottom: .5rem; font-size: 1.15rem; }
+.msgs { list-style: none; padding: 0; margin: 0 0 .5rem; flex: 1; overflow-y: auto; max-height: 55vh; }
+main:has(.bottom) .msgs { max-height: 42vh; }
+main:has(.bottom) .thread { min-height: 0; }
+.msgs li { max-width: 85%; background: #fff; border: 2px solid var(--ink); border-radius: 14px 14px 14px 4px; padding: .5rem .75rem; margin: .4rem 0; }
+.msgs li.mine { margin-left: auto; background: var(--yellow); border-radius: 14px 14px 4px 14px; }
+.msgs li p { margin: .15rem 0 0; white-space: pre-wrap; word-wrap: break-word; }
+.msgs li small { opacity: .7; font-size: .8rem; }
+.msgs .reads { display: block; }
+.quick { display: flex; gap: .4rem; overflow-x: auto; padding-bottom: .4rem; }
+.quick button { white-space: nowrap; border: 2px solid var(--ink); background: #fff; border-radius: 99px; padding: .6rem .9rem; font-weight: 700; font-size: .95rem; }
+.compose { display: flex; gap: .5rem; align-items: center; }
+.compose .btn { margin: 0; }
+.broadcast { background: var(--ink); color: #fff; border-radius: var(--radius); padding: .75rem 1rem; margin-bottom: 1rem; border: 3px solid var(--yellow); }
+.broadcast p { font-size: 1.15rem; font-weight: 700; margin: .25rem 0 .5rem; }
+.broadcast small { color: var(--yellow); }

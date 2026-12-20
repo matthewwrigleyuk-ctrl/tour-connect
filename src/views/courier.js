@@ -1,27 +1,44 @@
-import { onSnapshot, collection, query, orderBy } from 'firebase/firestore';
+import { onSnapshot, collection, query, orderBy, where } from 'firebase/firestore';
 import { db } from '../firebase.js';
 import { esc, $, $$, toast, hhmm, ago, byTime, subscriptions } from '../ui.js';
 import * as data from '../data.js';
+import { openThread, watchUnread } from './chat.js';
+
+const QUICK = ['Arrived', 'Running 10 min late', 'All on board', 'Need a call please'];
 
 const subs = subscriptions();
-const TABS = [['next', 'Next', '➜'], ['day', 'Itinerary', '☰'], ['count', 'Count', '#'], ['status', 'Status', '!'], ['contacts', 'Call', '☎']];
+const TABS = [['next', 'Next', '➜'], ['day', 'Itinerary', '☰'], ['coach', 'Coach', '!'], ['messages', 'Messages', '✉'], ['contacts', 'Call', '☎']];
 let root, me, tab = 'next';
 let state = { tour: null, coach: null, stops: [], contacts: [], error: '' };
+let chats = { unread: {}, broadcasts: [], direct: [], couriers: [] };
+let openChat = null; // { id, title, quick } while a conversation is open
+let stopThread = null;
+const chatSubs = subscriptions();
 
 export function showCourier(appEl, staff) {
   root = appEl;
   me = staff;
   subs.clear();
+  chatSubs.clear();
+  stopThread?.();
   state = { tour: null, coach: null, stops: [], contacts: [], error: '' };
+  chats = { unread: {}, broadcasts: [], direct: [], couriers: [] };
+  openChat = null;
   const a = staff.assignment;
   if (!a?.tourId || !a?.coachId) {
     root.innerHTML = `<div class="card"><h2>Hello ${esc(first())}</h2><p>You haven't been put on a coach yet. Champion Brass will assign you before the tour.</p></div>`;
     return;
   }
-  root.innerHTML = `<section id="cpane"></section>
+  root.innerHTML = `<div id="banner"></div><section id="cpane"></section>
     <nav class="bottom">${TABS.map(([id, label, icon]) => `<button data-tab="${id}"><span>${icon}</span>${label}</button>`).join('')}</nav>`;
-  $$('.bottom button', root).forEach((b) => (b.onclick = () => { tab = b.dataset.tab; draw(); }));
-  subs.add(onSnapshot(data.tourRef(a.tourId), (d) => { state.tour = d.data(); state.error = ''; draw(); },
+  $$('.bottom button', root).forEach((b) => (b.onclick = () => { tab = b.dataset.tab; openChat = null; draw(); }));
+  subs.add(onSnapshot(data.tourRef(a.tourId), (d) => {
+    const wasLive = live();
+    state.tour = d.data();
+    state.error = '';
+    if (live() && !wasLive) watchChats();
+    draw();
+  },
     () => { state.error = 'Your tour has not started yet. It will appear here when Champion Brass starts it.'; draw(); }));
   subs.add(onSnapshot(data.coachRef(a.tourId, a.coachId), (d) => { state.coach = d.exists() ? { id: d.id, ...d.data() } : null; draw(); }));
   subs.add(onSnapshot(data.stopsCol(a.tourId, a.coachId), (snap) => {
@@ -34,7 +51,59 @@ export function showCourier(appEl, staff) {
   }));
 }
 
-export const stopCourier = () => subs.clear();
+export const stopCourier = () => { subs.clear(); chatSubs.clear(); stopThread?.(); stopThread = null; };
+
+// Coach chat, broadcasts and private chats with other couriers on this tour.
+function watchChats() {
+  chatSubs.clear();
+  const t = me.assignment.tourId;
+  const coachChat = data.coachChatId(me.assignment.coachId);
+  const track = (chat) => chatSubs.add(watchUnread(me, t, chat, (n, msgs) => {
+    if (openChat?.id === chat && tab === 'messages') { data.markSeen(t, chat); n = 0; }
+    chats.unread[chat] = n;
+    if (chat === data.BROADCAST) { chats.broadcasts = msgs; drawBanner(); }
+    drawBadge();
+    if (tab === 'messages' && !openChat) draw();
+  }));
+  track(coachChat);
+  track(data.BROADCAST);
+  const directSeen = new Set();
+  chatSubs.add(onSnapshot(query(collection(db, 'tours', t, 'chats'), where('members', 'array-contains', me.uid)), (snap) => {
+    chats.direct = snap.docs.filter((d) => d.data().type === 'direct').map((d) => ({ id: d.id, ...d.data() }));
+    chats.direct.forEach((c) => { if (!directSeen.has(c.id)) { directSeen.add(c.id); track(c.id); } });
+  }));
+  chatSubs.add(onSnapshot(query(collection(db, 'staff'), where('assignment.tourId', '==', t)), (snap) => {
+    chats.couriers = snap.docs.filter((d) => d.id !== me.uid && d.data().active).map((d) => ({ id: d.id, ...d.data() }))
+      .sort((x, y) => x.name.localeCompare(y.name));
+  }));
+}
+
+function drawBadge() {
+  const total = Object.values(chats.unread).reduce((a, b) => a + b, 0);
+  const btn = $('.bottom [data-tab=messages]', root);
+  if (!btn) return;
+  btn.querySelector('.badge')?.remove();
+  if (total) btn.insertAdjacentHTML('beforeend', `<b class="badge">${total}</b>`);
+  if (total > (drawBadge.last || 0)) navigator.vibrate?.(200);
+  drawBadge.last = total;
+}
+
+// A broadcast stays pinned at the top until the courier taps "Got it".
+function drawBanner() {
+  const el = $('#banner', root);
+  if (!el) return;
+  const pending = chats.broadcasts.filter((m) => !(m.readBy || []).includes(me.uid));
+  const m = pending[pending.length - 1];
+  el.innerHTML = m ? `<div class="broadcast" role="alert"><small>Message to all coaches · ${esc(m.senderName)} ${hhmm(m.sentAt)}</small>
+    <p>${esc(m.text)}</p><button class="btn small" id="ack">Got it</button></div>` : '';
+  $('#ack', el)?.addEventListener('click', () => {
+    pending.forEach((p) => data.acknowledge(me, me.assignment.tourId, data.BROADCAST, p.id).catch(() => {}));
+    data.markSeen(me.assignment.tourId, data.BROADCAST);
+    chats.unread[data.BROADCAST] = 0;
+    drawBadge();
+    el.innerHTML = '';
+  });
+}
 const first = () => me.name.split(' ')[0];
 const ids = () => [me.assignment.tourId, me.assignment.coachId];
 const live = () => state.tour?.status === 'live';
@@ -45,7 +114,8 @@ function draw() {
   $$('.bottom button', root).forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   if (state.error) { pane.innerHTML = `<div class="card"><h2>Hello ${esc(first())}</h2><p>${esc(state.error)}</p></div>`; return; }
   if (!state.coach || !state.tour) { pane.innerHTML = '<p class="muted">Loading your coach…</p>'; return; }
-  ({ next: drawNext, day: drawDay, count: drawCount, status: drawStatus, contacts: drawContacts })[tab](pane);
+  if (tab !== 'messages') { stopThread?.(); stopThread = null; }
+  ({ next: drawNext, day: drawDay, coach: drawCoach, messages: drawMessages, contacts: drawContacts })[tab](pane);
 }
 
 function header() {
@@ -96,10 +166,52 @@ function drawDay(pane) {
   });
 }
 
-function drawCount(pane) {
+function drawCoach(pane) {
+  pane.innerHTML = `${header()}<div id="status-part"></div><div id="count-part"></div>`;
+  drawStatus($('#status-part', pane), false);
+  drawCount($('#count-part', pane), false);
+}
+
+function drawMessages(pane) {
+  if (!live()) { pane.innerHTML = `${header()}<div class="card"><p>Messages open when the tour starts.</p></div>`; return; }
+  const t = me.assignment.tourId;
+  if (openChat) {
+    if (stopThread && drawMessages.current === openChat.id) return;
+    stopThread?.();
+    drawMessages.current = openChat.id;
+    stopThread = openThread(pane, { me, t, chat: openChat.id, title: openChat.title, quick: openChat.quick || [], canSend: !openChat.readOnly,
+      onBack: () => { openChat = null; stopThread?.(); stopThread = null; drawMessages.current = null; draw(); } });
+    return;
+  }
+  const dot = (id) => (chats.unread[id] ? `<b class="badge">${chats.unread[id]}</b>` : '');
+  const coachChat = data.coachChatId(me.assignment.coachId);
+  pane.innerHTML = `${header()}
+    <div class="card chat-list">
+      <button data-chat="${coachChat}" data-title="Champion Brass" data-quick="1"><span><strong>Champion Brass</strong><small>Your coach and the office</small></span>${dot(coachChat)}</button>
+      <button data-chat="${data.BROADCAST}" data-title="Messages to all coaches"><span><strong>Messages to all coaches</strong><small>From the office</small></span>${dot(data.BROADCAST)}</button>
+    </div>
+    <h3>Other couriers</h3>
+    <div class="card chat-list">${chats.couriers.map((c) => {
+      const id = data.directChatId(me.uid, c.id);
+      return `<button data-user="${c.id}" data-title="${esc(c.name)}"><span><strong>${esc(c.name)}</strong></span>${dot(id)}</button>`;
+    }).join('') || '<p class="muted">No other couriers on this tour yet.</p>'}</div>`;
+  pane.querySelectorAll('[data-chat]').forEach((b) => (b.onclick = () => {
+    openChat = { id: b.dataset.chat, title: b.dataset.title, quick: b.dataset.quick ? QUICK : [] };
+    if (b.dataset.chat === data.BROADCAST) openChat.readOnly = true;
+    draw();
+  }));
+  pane.querySelectorAll('[data-user]').forEach((b) => (b.onclick = async () => {
+    try {
+      openChat = { id: await data.openDirectChat(me, t, b.dataset.user), title: b.dataset.title };
+      draw();
+    } catch (err) { fail(err); }
+  }));
+}
+
+function drawCount(pane, withHeader = true) {
   const c = state.coach;
   if (drawCount.value == null || !drawCount.dirty) drawCount.value = c.headcount || 0;
-  pane.innerHTML = `${header()}
+  pane.innerHTML = `${withHeader ? header() : ''}
     <div class="card center">
       <p class="label">Passengers on board</p>
       <div class="counter"><button id="minus" aria-label="One fewer">−</button><span id="n">${drawCount.value}</span><button id="plus" aria-label="One more">+</button></div>
@@ -116,9 +228,9 @@ function drawCount(pane) {
   };
 }
 
-function drawStatus(pane) {
+function drawStatus(pane, withHeader = true) {
   const c = state.coach;
-  pane.innerHTML = `${header()}
+  pane.innerHTML = `${withHeader ? header() : ''}
     <div class="card">
       ${c.statusNote ? `<p class="note">${esc(c.statusNote)}</p>` : ''}
       ${data.COACH_STATUSES.map((s) => `<button class="btn huge st-${s.replace(' ', '-')} ${c.status === s ? 'current' : ''}" data-s="${s}" ${live() ? '' : 'disabled'}>${s}</button>`).join('')}

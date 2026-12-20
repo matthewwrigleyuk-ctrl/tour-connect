@@ -2,7 +2,7 @@
 import { test, before, after, beforeEach } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, updateDoc, addDoc, collection, deleteDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, getDocs, setDoc, updateDoc, addDoc, collection, deleteDoc, serverTimestamp, query, where, arrayUnion } from 'firebase/firestore';
 
 let env;
 const T = 'tour1';
@@ -32,6 +32,9 @@ beforeEach(async () => {
     await setDoc(doc(db, 'tours', T, 'coaches', 'c2'), { name: 'Coach 2', staffIds: ['bob'], status: 'On time', statusNote: '', headcount: 0 });
     await setDoc(doc(db, 'tours', T, 'coaches', 'c1', 'stops', 's1'), { day: 1, time: '08:00', activity: 'Pickup', location: 'Hotel', done: null });
     await setDoc(doc(db, 'tours', T, 'chats', 'direct1'), { type: 'direct', members: ['ann', 'bob'] });
+    await setDoc(doc(db, 'tours', T, 'chats', 'coach-c1'), { type: 'coach', coachId: 'c1', members: ['ann'] });
+    await setDoc(doc(db, 'tours', T, 'chats', 'broadcast'), { type: 'broadcast', members: [] });
+    await setDoc(doc(db, 'tours', T, 'chats', 'broadcast', 'messages', 'b1'), { senderId: 'phil', text: 'All back by 10', readBy: ['phil'] });
     await setDoc(doc(db, 'tours', T, 'chats', 'direct1', 'messages', 'm1'), { senderId: 'ann', text: 'hi' });
   });
 });
@@ -101,4 +104,42 @@ test('courier-to-courier chats: members only while live, managers after archivin
   await assertFails(getDoc(m(as('phil'))));
   await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), 'tours', T), { status: 'archived' }));
   await assertSucceeds(getDoc(m(as('phil'))));
+});
+
+const msg = (uid, text = 'hello') => ({ senderId: uid, senderName: uid, text, sentAt: serverTimestamp(), readBy: [uid] });
+const msgs = (db, chat) => collection(db, 'tours', T, 'chats', chat, 'messages');
+
+test('coach chat: its couriers and managers can talk; other couriers cannot', async () => {
+  await assertSucceeds(addDoc(msgs(as('ann'), 'coach-c1'), msg('ann')));
+  await assertSucceeds(addDoc(msgs(as('phil'), 'coach-c1'), msg('phil')));
+  await assertFails(addDoc(msgs(as('bob'), 'coach-c1'), msg('bob')));
+  await assertFails(getDocs(msgs(as('bob'), 'coach-c1')));
+  await assertSucceeds(getDocs(msgs(as('phil'), 'coach-c1')));
+});
+
+test('messages cannot be sent as someone else', async () => {
+  await assertFails(addDoc(msgs(as('ann'), 'coach-c1'), { ...msg('ann'), senderId: 'phil' }));
+});
+
+test('broadcasts: everyone reads, only managers send, couriers acknowledge only themselves', async () => {
+  await assertSucceeds(getDocs(msgs(as('bob'), 'broadcast')));
+  await assertFails(addDoc(msgs(as('bob'), 'broadcast'), msg('bob')));
+  await assertSucceeds(addDoc(msgs(as('phil'), 'broadcast'), msg('phil')));
+  const b1 = (db) => doc(db, 'tours', T, 'chats', 'broadcast', 'messages', 'b1');
+  await assertSucceeds(updateDoc(b1(as('bob')), { readBy: arrayUnion('bob') }));
+  await assertFails(updateDoc(b1(as('ann')), { readBy: arrayUnion('carl') }));
+  await assertFails(updateDoc(b1(as('ann')), { text: 'changed' }));
+});
+
+test('couriers can start a private chat with another courier and list their own chats', async () => {
+  await assertSucceeds(getDoc(doc(as('ann'), 'tours', T, 'chats', 'dm-ann-carl')));
+  await assertSucceeds(setDoc(doc(as('ann'), 'tours', T, 'chats', 'dm-ann-carl'), { type: 'direct', members: ['ann', 'carl'] }));
+  await assertFails(setDoc(doc(as('ann'), 'tours', T, 'chats', 'dm-bob-carl'), { type: 'direct', members: ['bob', 'carl'] }));
+  await assertSucceeds(getDocs(query(collection(as('ann'), 'tours', T, 'chats'), where('members', 'array-contains', 'ann'))));
+  await assertFails(addDoc(msgs(as('phil'), 'direct1'), msg('phil')));
+});
+
+test('no messages once the tour is archived', async () => {
+  await env.withSecurityRulesDisabled((ctx) => updateDoc(doc(ctx.firestore(), 'tours', T), { status: 'archived' }));
+  await assertFails(addDoc(msgs(as('ann'), 'coach-c1'), msg('ann')));
 });

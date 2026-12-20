@@ -62,25 +62,31 @@ service cloud.firestore {
       }
 
       // Chats: 'coach' (couriers on a coach + managers), 'direct' (between couriers), 'broadcast' (managers to all).
+      // Managers see coach chats and broadcasts live; courier-to-courier chats only once the tour is archived.
       match /chats/{chat} {
         function chatDoc() { return get(/databases/$(database)/documents/tours/$(t)/chats/$(chat)).data; }
         function member() { return isActive() && request.auth.uid in chatDoc().members; }
-        function managerCanRead() {
-          return isManager() && (chatDoc().type != 'direct'
-            || get(/databases/$(database)/documents/tours/$(t)).data.status == 'archived');
-        }
-        allow read: if member() || managerCanRead() || (isActive() && resource.data.type == 'broadcast');
+        function tourArchived() { return get(/databases/$(database)/documents/tours/$(t)).data.status == 'archived'; }
+        function managerCanRead() { return isManager() && (chatDoc().type != 'direct' || tourArchived()); }
+
+        allow read: if (isActive() && resource == null)
+          || (isActive() && request.auth.uid in resource.data.members)
+          || (isManager() && (resource.data.type != 'direct' || tourArchived()))
+          || (isActive() && resource.data.type == 'broadcast');
         allow create: if isManager() || (isActive() && request.resource.data.type == 'direct'
-          && request.auth.uid in request.resource.data.members);
+          && request.resource.data.members.size() == 2 && request.auth.uid in request.resource.data.members);
         allow update: if isManager();
 
         match /messages/{m} {
           allow read: if member() || managerCanRead() || (isActive() && chatDoc().type == 'broadcast');
-          allow create: if (member() || isManager()) && tourLive(t)
+          allow create: if tourLive(t)
+            && (member() || (isManager() && chatDoc().type != 'direct'))
             && request.resource.data.senderId == request.auth.uid
             && request.resource.data.sentAt == request.time;
-          // Only the acknowledgement list can change after sending.
-          allow update: if isActive() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy']);
+          // Only the acknowledgement list can change after sending, and only by adding yourself.
+          allow update: if isActive()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy'])
+            && request.resource.data.readBy.toSet().difference(resource.data.readBy.toSet()) == [request.auth.uid].toSet();
           allow delete: if false;
         }
       }

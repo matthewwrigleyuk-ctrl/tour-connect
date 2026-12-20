@@ -3,8 +3,9 @@ import { signOut } from 'firebase/auth';
 import { auth, db } from '../firebase.js';
 import { esc, $, $$, toast, ago, byTime, subscriptions } from '../ui.js';
 import * as data from '../data.js';
+import { openThread, watchUnread } from './chat.js';
 
-const TABS = [['board', 'Live board'], ['tours', 'Tours'], ['staff', 'Staff'], ['contacts', 'Contacts']];
+const TABS = [['board', 'Live board'], ['messages', 'Messages'], ['tours', 'Tours'], ['staff', 'Staff'], ['contacts', 'Contacts']];
 const subs = subscriptions();
 let root, me, staffList = [];
 
@@ -32,7 +33,7 @@ function go(tab, arg) {
   current = tab;
   paneSubs.clear();
   $$('.tabs [data-tab]', root).forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
-  ({ board: renderBoard, tours: renderTours, tour: renderTour, staff: renderStaff, contacts: renderContacts })[tab](arg);
+  ({ board: renderBoard, messages: renderMessages, thread: renderThread, tours: renderTours, tour: renderTour, history: renderHistory, staff: renderStaff, contacts: renderContacts })[tab](arg);
 }
 const pane = () => $('#pane', root);
 const nameOf = (uid) => staffList.find((s) => s.id === uid)?.name || '—';
@@ -84,6 +85,87 @@ function watchBoard(t, group) {
   }));
 }
 
+// ---------- Messages ----------
+// Live tours: one chat per coach plus the broadcast. Courier-to-courier chats are not shown here.
+function renderMessages() {
+  pane().innerHTML = '<p class="muted">Loading…</p>';
+  const groups = subscriptions();
+  paneSubs.add(() => groups.clear());
+  paneSubs.add(onSnapshot(query(collection(db, 'tours'), where('status', '==', 'live')), (snap) => {
+    groups.clear();
+    if (snap.empty) { pane().innerHTML = '<div class="card"><h2>No live tours</h2><p>Messages open when a tour starts. Past messages are under Tours.</p></div>'; return; }
+    pane().innerHTML = snap.docs.map((t) => `
+      <h2>${esc(t.data().name)}</h2>
+      <form class="card" data-bc="${t.id}"><h3>Message all coaches</h3>
+        <input name="text" required maxlength="500" placeholder="e.g. Results at 22:00, all coaches back to Uppermill" />
+        <button class="btn">Send to everyone</button>
+        <p class="muted" id="bc-last-${t.id}"></p></form>
+      <div class="card chat-list" id="cl-${t.id}"></div>`).join('');
+    snap.docs.forEach((t) => {
+      const tid = t.id;
+      $(`[data-bc="${tid}"]`).onsubmit = (e) => {
+        e.preventDefault();
+        data.sendMessage(me, tid, data.BROADCAST, e.target.text.value.trim()).catch(fail);
+        toast('Sent to all coaches');
+        e.target.reset();
+      };
+      let couriersOnTour = 0;
+      groups.add(onSnapshot(query(collection(db, 'staff'), where('assignment.tourId', '==', tid)), (s2) => { couriersOnTour = s2.size; }));
+      groups.add(watchUnread(me, tid, data.BROADCAST, (n, msgs) => {
+        const last = msgs[msgs.length - 1];
+        const el = $(`#bc-last-${tid}`);
+        if (!el) return;
+        el.innerHTML = last ? `Last: "${esc(last.text)}" · seen by ${Math.max(0, (last.readBy?.length || 1) - 1)} of ${couriersOnTour} couriers
+          · <button class="link" type="button" data-open-bc>See all</button>` : '';
+        $('[data-open-bc]', el)?.addEventListener('click', () => go('thread', { t: tid, chat: data.BROADCAST, title: 'Messages to all coaches', showReads: true, audience: couriersOnTour }));
+      }));
+      const unread = {};
+      let coachList = [];
+      const drawList = () => {
+        const el = $(`#cl-${tid}`);
+        if (!el) return;
+        el.innerHTML = coachList.map((c) => {
+          const id = data.coachChatId(c.id);
+          return `<button data-chat="${id}" data-title="${esc(c.name)}"><span><strong>${esc(c.name)}</strong>
+            <small>${esc([c.leadId, c.altLeadId, c.assistantId].filter(Boolean).map(nameOf).join(', ') || 'No couriers yet')}</small></span>
+            ${unread[id] ? `<b class="badge">${unread[id]}</b>` : ''}</button>`;
+        }).join('') || '<p class="muted">No coaches yet.</p>';
+        el.querySelectorAll('[data-chat]').forEach((b) => (b.onclick = () => go('thread', { t: tid, chat: b.dataset.chat, title: b.dataset.title })));
+      };
+      const watched = new Set();
+      groups.add(onSnapshot(data.coachesCol(tid), (cs) => {
+        coachList = cs.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => a.name.localeCompare(b.name, 'en', { numeric: true }));
+        coachList.forEach((c) => {
+          const id = data.coachChatId(c.id);
+          if (watched.has(id)) return;
+          watched.add(id);
+          groups.add(watchUnread(me, tid, id, (n) => { unread[id] = n; drawList(); }));
+        });
+        drawList();
+      }));
+    });
+  }));
+}
+
+function renderThread({ t, chat, title, showReads, audience, back = 'messages', readOnly = false }) {
+  paneSubs.add(openThread(pane(), { me, t, chat, title, showReads, audience, canSend: !readOnly,
+    quick: chat === data.BROADCAST || readOnly ? [] : ['Thanks', 'Call me when you can', 'Noted'],
+    onBack: () => go(back.tab || back, back.arg) }));
+}
+
+// Every conversation from a finished tour, including courier-to-courier chats.
+function renderHistory(t) {
+  pane().innerHTML = '<p class="muted">Loading…</p>';
+  paneSubs.add(onSnapshot(collection(db, 'tours', t, 'chats'), (snap) => {
+    const label = (c) => c.type === 'broadcast' ? 'Messages to all coaches'
+      : c.type === 'coach' ? `${c.name || 'Coach'} chat` : `Couriers: ${c.members.map(nameOf).join(' and ')}`;
+    pane().innerHTML = `<button class="link" id="back">← Back to tour</button>
+      <div class="card chat-list">${snap.docs.map((d) => `<button data-chat="${d.id}" data-title="${esc(label(d.data()))}"><span><strong>${esc(label(d.data()))}</strong></span></button>`).join('') || '<p class="muted">No messages.</p>'}</div>`;
+    $('#back').onclick = () => go('tour', t);
+    $$('[data-chat]').forEach((b) => (b.onclick = () => go('thread', { t, chat: b.dataset.chat, title: b.dataset.title, readOnly: true, back: { tab: 'history', arg: t } })));
+  }, () => { pane().innerHTML = '<div class="card"><p>Courier-to-courier messages can be viewed once the tour is archived.</p></div>'; }));
+}
+
 // ---------- Tours list ----------
 function renderTours() {
   pane().innerHTML = `
@@ -125,6 +207,7 @@ function renderTour(t) {
         <p class="muted">Starts ${esc(tour.startDate)}</p>
         ${tour.status === 'planned' ? '<button class="btn" id="start">Start tour (goes live to couriers)</button>' : ''}
         ${tour.status === 'live' ? '<button class="btn secondary" id="end">End tour and archive</button>' : ''}
+        ${tour.status === 'archived' ? '<button class="btn secondary" id="history">Message history</button>' : ''}
       </div>
       <div class="card">
         <h3>Coaches</h3>
@@ -154,6 +237,7 @@ function renderTour(t) {
         <p class="muted">Ticks couriers have already made are kept when you change a stop.</p>
       </div>`;
     $('#back').onclick = () => go('tours');
+    $('#history')?.addEventListener('click', () => go('history', t));
     $('#start')?.addEventListener('click', async () => { await data.setTourStatus(t, 'live'); toast('Tour is live. Couriers can now see it.'); });
     $('#end')?.addEventListener('click', () => confirmInline($('#end'), 'Tap again to end and archive', async () => { await data.setTourStatus(t, 'archived'); toast('Tour archived.'); }));
     $$('.coach-edit').forEach((row) => {
